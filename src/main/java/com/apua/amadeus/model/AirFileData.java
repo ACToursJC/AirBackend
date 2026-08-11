@@ -6,6 +6,7 @@ import lombok.Data;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 
 @Data
 public class AirFileData {
@@ -62,4 +63,9 @@ public class AirFileData {
     private List<TranslatedInfo> structuredSSR = new ArrayList<>();
     private boolean isExchange;
     private String operationType;
+
+    private Double agencyFee = 0.0;
+    private String rucCompany;
+    private Double totalTaxes = 0.0;
+    private Map<String, Double> taxBreakdown = new HashMap<>();
 }

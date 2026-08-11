@@ -95,4 +95,16 @@ public class Comision {
 
     @Column(name = "de_vendedor") private String de_vendedor;
     @Column(name = "Anulado") private String anulado;
+
+    @Column(name = "co_cia_operador", columnDefinition = "char(2)")
+    private String co_cia_operador;
+
+    @Column(name = "co_tip_operador", columnDefinition = "char(2)")
+    private String co_tip_operador;
+
+    @Column(name = "co_operador", columnDefinition = "char(6)")
+    private String co_operador;
+
+    @Column(name = "co_serv", columnDefinition = "char(4)")
+    private String co_serv;
 }

@@ -92,7 +92,7 @@ public class AirParserService {
                 else if (line.startsWith("U-")) parseAuxiliarySegment(line, airData);
                 else if (line.startsWith("K-")) parseFare(line, fare, airData);
                 else if (line.startsWith("TAX-") || line.startsWith("KFTF") || line.startsWith("KNTF") || line.startsWith("KSTF")) {
-                    parseTaxes(line, fare);
+                    parseTaxes(line, fare, airData);
                 }
                 else if (line.startsWith("T-K") || line.startsWith("T-B") || line.startsWith("FH")) parseTicketResilient(line, airData);
                 else if (line.startsWith("FP")) parseFormOfPayment(line, airData);
@@ -330,42 +330,126 @@ public class AirParserService {
         String raw = line.substring(2).trim();
         String clean = raw.replaceAll("^[*+/\\s]+", "").replace("RM*", "");
 
-        // 1. Campos raíz
-        if (clean.startsWith("DP=")) data.setDepartment(clean.split("=")[1].split(";")[0].trim());
-        else if (clean.startsWith("CC=")) data.setCostCenter(clean.split("=")[1].split(";")[0].trim());
-        else if (clean.startsWith("CAR SIZE-")) data.setCarSize(clean.split("-")[1].split(";")[0].trim());
-        else if (clean.startsWith("BED TYPE-")) data.setBedType(clean.split("-")[1].split(";")[0].trim());
-        else if (clean.startsWith("GENDER-")) data.setGender(clean.split("-")[1].split(";")[0].trim());
-        else if (clean.startsWith("JOB TITLE-")) data.setJobTitle(clean.split("-", 2)[1].split(";")[0].replace("TITLE -", "").trim());
-        else if (clean.startsWith("SOLICITUD=")) data.getStockBoleto().setNu_file(clean.split("=")[1].trim());
-        else if (clean.contains("RUC")) {
-            String ruc = clean.replaceAll("[^0-9]", "");
-            if (ruc.length() >= 11) data.getStructuredRemarks().add(new TranslatedInfo("COMPANY_RUC", "RM", ruc, "bi-building-check"));
-        } else if (clean.startsWith("SOLICITANTE")) {
-            data.getStructuredRemarks().add(new TranslatedInfo("REQUESTER", "RM", clean.replace("SOLICITANTE", "").trim(), "bi-person-gear"));
-        } else if (clean.startsWith("EN=")) {
-            data.getStructuredRemarks().add(new TranslatedInfo("EMPLOYEE_NUMBER", "RM", clean.split("=")[1].split(";")[0].trim(), "bi-person-vcard"));
+        // --- 1. IDENTIFICACIÓN Y RUC (Regex estricto 11 dígitos) ---
+        if (clean.contains("RUC")) {
+            Pattern rucPattern = Pattern.compile("(\\d{11})");
+            Matcher rucMatcher = rucPattern.matcher(clean);
+            if (rucMatcher.find()) {
+                String ruc = rucMatcher.group(1);
+                data.setRucCompany(ruc);
+                // Evitar duplicados en structuredRemarks
+                if (data.getStructuredRemarks().stream().noneMatch(r -> r.getCategory().equals("COMPANY_RUC"))) {
+                    data.getStructuredRemarks().add(new TranslatedInfo("COMPANY_RUC", "RM", ruc, "bi-building-check"));
+                }
+            }
         } else if (clean.contains("DOC DNI:")) {
             String dni = clean.split("DNI:")[1].split(";")[0].trim();
             if (data.getPassenger() != null) data.getPassenger().setDocumentId(dni);
-        }
-
-        // 2. Benchmarks (QCHF, etc.)
-        if (clean.startsWith("QCHF/") || clean.startsWith("QCMK/") || clean.startsWith("QCLF/")) {
-            String[] parts = clean.split("/");
-            if (parts.length > 1) addAhorro(data, parts[0], Double.parseDouble(parts[1].replaceAll("[^0-9.]", "")));
-        }
-
-        // 3. Fallbacks de Hotel (APPFCM)
-        if (clean.startsWith("APPFCM/") && !data.getHotels().isEmpty()) {
-            HotelSegment lastH = data.getHotels().get(data.getHotels().size() - 1);
-            if (clean.contains("TOTALRATE-") && (lastH.getTotalAmount() == null || lastH.getTotalAmount().isEmpty())) {
-                String rate = clean.split("TOTALRATE-")[1].split("/")[0].trim();
-                lastH.setTotalAmount(rate); lastH.setTtlAmount(rate);
+        } else if (clean.startsWith("EN=") || clean.startsWith("EM=")) {
+            String empNum = clean.split("=")[1].split(";")[0].trim();
+            // Solo agregar si no existe ya para evitar duplicidad
+            if (data.getStructuredRemarks().stream().noneMatch(r -> r.getCategory().equals("EMPLOYEE_NUMBER"))) {
+                data.getStructuredRemarks().add(new TranslatedInfo("EMPLOYEE_NUMBER", "RM", empNum, "bi-person-vcard"));
             }
         }
 
+        // --- 2. METADATOS DE GESTIÓN ---
+        if (clean.startsWith("DP=")) {
+            data.setDepartment(clean.split("=")[1].split(";")[0].trim());
+        } else if (clean.startsWith("CC=")) {
+            data.setCostCenter(clean.split("=")[1].split(";")[0].trim());
+        } else if (clean.startsWith("SOLICITUD=")) {
+            data.getStockBoleto().setNu_file(clean.split("=")[1].split(";")[0].trim());
+        } else if (clean.startsWith("JOB TITLE-")) {
+            data.setJobTitle(clean.split("-", 2)[1].split(";")[0].replace("TITLE -", "").trim());
+        } else if (clean.startsWith("GENDER-")) {
+            data.setGender(clean.split("-")[1].split(";")[0].trim());
+        } else if (clean.startsWith("SOLICITANTE")) {
+            String sol = clean.replace("SOLICITANTE", "").trim();
+            data.getStructuredRemarks().add(new TranslatedInfo("REQUESTER", "RM", sol, "bi-person-gear"));
+        }
+
+        // --- 3. FINANCIERO: FEE Y AHORROS ---
+        if (raw.contains("VALORFEE-")) {
+            try {
+                String feeVal = raw.split("VALORFEE-")[1].split(";")[0].replaceAll("[^0-9.]", "").trim();
+                data.setAgencyFee(Double.parseDouble(feeVal));
+                data.getStructuredRemarks().add(new TranslatedInfo("FEE_AEREO_VALOR", "RM", feeVal, "bi-cash-stack"));
+            } catch (Exception e) {}
+        }
+
+        if (clean.startsWith("QCHF/") || clean.startsWith("QCMK/") || clean.startsWith("QCLF/")) {
+            try {
+                String[] parts = clean.split("/");
+                if (parts.length > 1) {
+                    addAhorro(data, parts[0], Double.parseDouble(parts[1].replaceAll("[^0-9.]", "")));
+                }
+            } catch (Exception e) {}
+        }
+
+        // --- 4. DETALLE DE HOTEL APPFCM (CON DIRECCIÓN COMPLETA) ---
+        if (clean.startsWith("APPFCM/") && !data.getHotels().isEmpty()) {
+            HotelSegment lastH = data.getHotels().get(data.getHotels().size() - 1);
+            String fcmData = clean.replace("APPFCM/", "");
+
+            if (fcmData.contains("HOTELNAM-")) lastH.setHotelName(extractFcmValue(fcmData, "HOTELNAM-"));
+            if (fcmData.contains("CONFIRMNO-")) lastH.setConfirmationNumber(extractFcmValue(fcmData, "CONFIRMNO-"));
+            if (fcmData.contains("TOTALRATE-")) {
+                String rate = extractFcmValue(fcmData, "TOTALRATE-");
+                lastH.setTotalAmount(rate); lastH.setTtlAmount(rate);
+            }
+            if (fcmData.contains("HOTELADDR1-")) {
+                lastH.setAddress(extractFcmValue(fcmData, "HOTELADDR1-"));
+            }
+            if (fcmData.contains("HOTELADDR2-")) {
+                String addr2 = extractFcmValue(fcmData, "HOTELADDR2-");
+                if (lastH.getAddress() != null) lastH.setAddress(lastH.getAddress() + " " + addr2);
+            }
+            if (fcmData.contains("HOTCITY-")) lastH.setCityCode(extractFcmValue(fcmData, "HOTCITY-"));
+            if (fcmData.contains("ROOMTYPE-")) lastH.setRoomType(extractFcmValue(fcmData, "ROOMTYPE-"));
+            if (fcmData.contains("CHAINCOD-")) lastH.setChainCode(extractFcmValue(fcmData, "CHAINCOD-"));
+        }
+
+        // --- 5. AUTORIZADOR Y GUID ---
+        if (clean.startsWith("AUT*")) {
+            String aut = clean.split("\\*")[1].split(";")[0].trim();
+            data.getStructuredRemarks().add(new TranslatedInfo("AUTHORIZER", "RM", aut, "bi-shield-check"));
+        } else if (clean.startsWith("TRAVELLER GUID-")) {
+            String guid = clean.split("-")[1].split(";")[0].trim();
+            data.getStructuredRemarks().add(new TranslatedInfo("TRAVELLER_GUID", "RM", guid, "bi-fingerprint"));
+        }
+
         data.getRemarks().add(raw);
+    }
+
+    private String extractFcmValue(String data, String key) {
+        try {
+            String value = data.split(key)[1].split("/")[0].trim();
+            return value.equalsIgnoreCase("SUNDEFINED") ? "" : value;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String extractAppFcmValue(String content) {
+        return content.split("-")[1].split("/")[0].replace("SUNDEFINED", "").trim();
+    }
+
+    // MEJORA EN PARSE FARE PARA COMISIONES
+    private void parseCommission(String line, AirFileData data) {
+        // Casos: FM*F*0.10N (Neta), FM10 (Porcentaje), FM*F*50.00 (Monto Fijo)
+        String val = line.substring(2).trim();
+        if (val.contains("*F*")) {
+            // Es monto fijo o neta
+            String monto = val.split("\\*F\\*")[1].replaceAll("[^0-9.]", "");
+            data.setCommission(monto);
+            data.setPercentageCommission(null); // No es porcentaje
+        } else {
+            // Es porcentaje
+            String porc = val.replaceAll("[^0-9.]", "");
+            data.setPercentageCommission(Double.parseDouble(porc));
+            data.setCommission(null);
+        }
     }
 
     private void processOSI(String line, AirFileData data) {
@@ -520,27 +604,32 @@ public class AirParserService {
     private void parseHeaderMUC(String line, AirFileData data) {
         try {
             String[] parts = line.split(";");
-            // El PNR (6 caracteres después de MUC1A + espacio)
+
+            // 1. Obtener el PNR / ID de mensaje de forma dinámica
             if (line.startsWith("MUC1A")) {
-                String pnr = line.substring(6, 12).trim();
-                data.setPnr(pnr);
-                data.getStockBoleto().setNu_pnr(pnr);
+                // Buscamos el espacio después de MUC1A y el primer ";"
+                int start = 6; // Justo después de "MUC1A "
+                int end = line.indexOf(";");
+
+                if (end > start) {
+                    String pnrCompleto = line.substring(start, end).trim();
+                    data.setPnr(pnrCompleto); // Esto guardará BATNM2064
+                    data.getStockBoleto().setNu_pnr(pnrCompleto);
+                }
             }
 
+            // 2. Extraer Office ID (Pseudo) e IATA
             if (parts.length > 2) {
-                // El Office ID (Pseudo) suele ser la tercera parte
                 String officeId = parts[2].trim();
                 data.setOfficeId(officeId);
                 data.getStockBoleto().setCo_seudo(officeId);
 
-                // CAPTURA DE IATA (El número de 8 dígitos que sigue al Office ID)
                 if (parts.length > 3 && parts[3].trim().matches("\\d{8}")) {
                     data.setIataNumber(parts[3].trim());
                 }
             }
 
-            // CAPTURA DE VALIDATING CARRIER (Al final de la línea MUC1A)
-            // Ejemplo: ...;LA KZMHKR
+            // 3. Validating Carrier (al final de la línea)
             String lastPart = parts[parts.length - 1].trim();
             if (lastPart.length() >= 2) {
                 String carrier = lastPart.substring(0, 2);
@@ -548,7 +637,9 @@ public class AirParserService {
                     data.setValidatingCarrier(carrier);
                 }
             }
-        } catch (Exception e) {}
+        } catch (Exception e) {
+            System.err.println("Error en parseHeaderMUC: " + e.getMessage());
+        }
     }
 
     private void parseLineC(String line, AirFileData data) {
@@ -639,35 +730,54 @@ public class AirParserService {
         }
     }
 
-    private void parseTaxes(String line, FareInfo fare) {
-        // 1. Procesar desgloses detallados (Líneas KFTF, KNTF, KSTF)
-        if (line.startsWith("KFTF") || line.startsWith("KNTF") || line.startsWith("KSTF")) {
-            String[] components = line.substring(5).split(";");
-            for (String comp : components) {
-                String val = comp.trim();
-                if (!val.isEmpty()) {
-                    // Limpiamos espacios múltiples: "USD22.10    YR VB" -> "USD22.10 YR"
-                    String cleanedTax = val.replaceAll("\\s{2,}", " ");
-                    // Si la tasa tiene un código de 2 letras al final (ej: YR, HW, PE)
-                    if (!fare.getTaxes().contains(cleanedTax)) {
-                        fare.getTaxes().add(cleanedTax);
-                    }
-                }
+    private void parseTaxes(String line, FareInfo fare, AirFileData data) {
+        // IMPORTANTE: Amadeus repite impuestos en KFTF, KNTF y KSTF.
+        // Solo procesamos KFTF para evitar triplicar montos en el breakdown.
+        if (line.startsWith("KNTF") || line.startsWith("KSTF")) return;
+
+        int skip = line.startsWith("TAX-") ? 4 : 5;
+        String[] components = line.substring(skip).split(";");
+
+        for (String comp : components) {
+            String val = comp.trim();
+            if (val.isEmpty()) continue;
+
+            // Limpieza de espacios múltiples: "USD22.10    YR VB" -> "USD22.10 YR"
+            String cleanedTax = val.replaceAll("\\s{2,}", " ");
+
+            if (!fare.getTaxes().contains(cleanedTax)) {
+                fare.getTaxes().add(cleanedTax);
             }
-        }
-        // 2. Procesar línea de resumen TAX-
-        else if (line.startsWith("TAX-")) {
-            String[] tParts = line.substring(4).split(";");
-            for (String t : tParts) {
-                String val = t.trim();
-                if (!val.isEmpty()) {
-                    // Si es XT, lo agregamos siempre. Si es otro, solo si no está en el desglose KFTF
-                    if (val.contains("XT")) {
-                        if (!fare.getTaxes().contains(val)) fare.getTaxes().add(val);
-                    } else {
-                        if (!fare.getTaxes().contains(val)) fare.getTaxes().add(val);
+
+            try {
+                // Regex para capturar el monto (ej: 66.25)
+                Pattern patternMonto = Pattern.compile("(\\d+\\.\\d+)");
+                Matcher matcherMonto = patternMonto.matcher(cleanedTax);
+
+                // Extraer código de la tasa (2 letras, ej: PE, HW, YR)
+                // Quitamos USD y números para quedarnos con el código
+                String taxCode = cleanedTax.replace("USD", "").replaceAll("[0-9.\\s]", "").trim();
+                if (taxCode.length() > 2) taxCode = taxCode.substring(0, 2);
+
+                if (matcherMonto.find() && !taxCode.isEmpty()) {
+                    double amount = Double.parseDouble(matcherMonto.group(1));
+
+                    // Si la línea es KFTF, sumamos todos los desglosados al total y al mapa
+                    if (line.startsWith("KFTF")) {
+                        data.setTotalTaxes(data.getTotalTaxes() + amount);
+                        data.getTaxBreakdown().merge(taxCode, amount, Double::sum);
+                    }
+                    // Si la línea es TAX-, solo procesamos si no es un acumulador "XT"
+                    // para evitar doble conteo, a menos que no existan líneas KFTF.
+                    else if (line.startsWith("TAX-") && !taxCode.equals("XT")) {
+                        if (data.getTaxBreakdown().isEmpty()) {
+                            data.setTotalTaxes(data.getTotalTaxes() + amount);
+                            data.getTaxBreakdown().merge(taxCode, amount, Double::sum);
+                        }
                     }
                 }
+            } catch (Exception e) {
+                // Error silencioso para no detener el proceso si una tasa está mal formada
             }
         }
     }
